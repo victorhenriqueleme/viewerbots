@@ -1,5 +1,6 @@
 import type { Config } from "tailwindcss";
 import { heroui } from "@heroui/react";
+import tailwindcssAnimate from "tailwindcss-animate";
 
 export default {
   content: [
@@ -92,5 +93,5 @@ export default {
     },
   },
   darkMode: ["class", "class"],
-  plugins: [heroui(), require("tailwindcss-animate")],
+  plugins: [heroui(), tailwindcssAnimate],
 } satisfies Config;

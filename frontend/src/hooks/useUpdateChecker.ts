@@ -1,9 +1,6 @@
 "use client";
 import { useState, useEffect } from "react";
 import axios from "axios";
-import dotenv from "dotenv";
-
-dotenv.config();
 
 const GITHUB_API =
   "https://api.github.com/repos/H1B0B0/twitch-Viewerbot/releases/latest";
@@ -19,6 +16,22 @@ interface GithubRelease {
   }[];
 }
 
+function isVersionNewer(latestVersion: string, currentVersion: string) {
+  const latestParts = latestVersion.replace(/^v/, "").split(".").map(Number);
+  const currentParts = currentVersion.replace(/^v/, "").split(".").map(Number);
+  const length = Math.max(latestParts.length, currentParts.length);
+
+  for (let index = 0; index < length; index += 1) {
+    const latest = latestParts[index] || 0;
+    const current = currentParts[index] || 0;
+
+    if (latest > current) return true;
+    if (latest < current) return false;
+  }
+
+  return false;
+}
+
 export function useUpdateChecker() {
   const [updateAvailable, setUpdateAvailable] = useState(false);
   const [latestVersion, setLatestVersion] = useState<GithubRelease | null>(
@@ -31,7 +44,7 @@ export function useUpdateChecker() {
         const response = await axios.get<GithubRelease>(GITHUB_API);
         const latest = response.data;
 
-        const isNewer = latest.tag_name.replace("v", "") > CURRENT_VERSION;
+        const isNewer = isVersionNewer(latest.tag_name, CURRENT_VERSION);
 
         if (isNewer) {
           setUpdateAvailable(true);

@@ -1,26 +1,4 @@
 import { Card, CardBody, Progress, Badge } from "@heroui/react";
-import {
-  Chart as ChartJS,
-  CategoryScale,
-  LinearScale,
-  PointElement,
-  LineElement,
-  Title,
-  Tooltip,
-  Legend,
-  Filler,
-} from "chart.js";
-
-ChartJS.register(
-  CategoryScale,
-  LinearScale,
-  PointElement,
-  LineElement,
-  Title,
-  Tooltip,
-  Legend,
-  Filler
-);
 
 interface MetricData {
   label: string;
@@ -72,6 +50,7 @@ export const SystemMetrics = ({ metrics }: SystemMetricsProps) => {
           </Badge>
         </div>
         <Progress
+          aria-label={`${metric.label} usage`}
           value={(metric.value / metric.maxValue) * 100}
           color={
             (metric.value / metric.maxValue) * 100 < 30

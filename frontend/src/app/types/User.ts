@@ -5,8 +5,6 @@ export interface User {
   email: string;
   password: string;
   role: string;
-  hwid: string;
-  subscription: string;
   createdAt: Date;
   updatedAt: Date;
 }

@@ -1,137 +1,195 @@
-# Twitch Viewer Bot ( BROKEN due to twitch security )
+# ViewerBot
 
-A modern web application for generating Twitch views using proxies, built with a Flask backend and React frontend.
+ViewerBot is a containerized monitoring dashboard built with a FastAPI backend
+and a static Next.js frontend served by Nginx.
 
-## Disclaimer
+The supported runtime is a safe dashboard. It exposes health checks, user and
+admin accounts, proxy provider inventory, source diagnostics, and live channel
+monitoring across Twitch, Kick, YouTube, and TikTok. It does not include
+automation that manipulates third-party metrics.
 
-⚠️ **This tool is provided for educational purposes only** ⚠️
+## VPS Ubuntu Deployment
 
-Using this software to artificially inflate viewer counts may violate Twitch's Terms of Service. The developers are not responsible for any consequences resulting from the misuse of this application.
+This is the recommended path for a production VPS.
 
-## Table of Contents
+### 1. Install Docker
 
-- [Features](#features)
-- [Requirements](#requirements)
-- [Installation](#installation)
-  - [Standard Installation](#standard-installation)
-  - [Development Installation](#development-installation)
-- [Usage](#usage)
-  - [For End Users](#for-end-users)
-  - [For Developers](#for-developers)
-- [macOS Installation Guide](#macos-installation-guide)
-- [Screenshots](#screenshots)
-- [License](#license)
-- [Disclaimer](#disclaimer)
+```shell
+sudo apt update
+sudo apt install -y ca-certificates curl gnupg
+sudo install -m 0755 -d /etc/apt/keyrings
+curl -fsSL https://download.docker.com/linux/ubuntu/gpg | sudo gpg --dearmor -o /etc/apt/keyrings/docker.gpg
+echo \
+  "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/ubuntu \
+  $(. /etc/os-release && echo \"$VERSION_CODENAME\") stable" | \
+  sudo tee /etc/apt/sources.list.d/docker.list > /dev/null
+sudo apt update
+sudo apt install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+sudo usermod -aG docker "$USER"
+newgrp docker
+```
+
+### 2. Clone the private repository
+
+```shell
+git clone <PRIVATE_REPO_URL> viewerbot
+cd viewerbot
+```
+
+### 3. Configure environment
+
+```shell
+cp .env.example .env
+```
+
+Edit `.env` for production:
+
+- `JWT_SECRET`: long random secret
+- `ADMIN_PASSWORD`: strong admin password
+- `SESSION_COOKIE_SECURE=true` if you are serving over HTTPS
+- `CORS_ORIGINS`: your frontend origin, for example `https://panel.example.com`
+
+If you expose the stack directly on the VPS, the default compose ports are:
+
+- Frontend: `http://SERVER_IP:8080`
+- Backend: `http://SERVER_IP:8000`
+
+You do not need to edit the `hosts` file. The frontend Nginx container proxies
+`/auth`, `/users`, `/admin`, `/api`, and `/health` to the backend container, so
+the app works by IP address or by any domain that resolves to the VPS.
+
+If you later put another reverse proxy in front, just forward the public domain
+to the frontend service on port `8080`.
+
+For your current VPS setup, the existing Caddy container already shares the
+Docker network `vhs-tecnologia_vhstecnologia` with the app containers. Point a
+subdomain to the same server IP, then add a Caddy route like this:
+
+```caddyfile
+viewerbot.vhstecnologia.com.br {
+    reverse_proxy viewerbot-frontend:80
+}
+```
+
+That keeps `vhstecnologia` on `80/443` and sends only the `viewerbot`
+subdomain to this stack.
+
+### 4. Start the stack
+
+```shell
+docker compose up -d --build
+```
+
+### 5. Verify
+
+```shell
+curl http://localhost:8000/health
+docker compose ps
+```
+
+Open the frontend at `http://SERVER_IP:8080` or your bound domain.
+
+## Quick Start
+
+For local development:
+
+```shell
+docker compose up --build
+```
+
+Open:
+
+- Frontend: http://localhost:8080
+- Backend health: http://localhost:8000/health
+- API docs: http://localhost:8000/docs
+
+Demo login:
+
+- Username: `demo`
+- Password: `Demo123!`
+
+Admin login for local development:
+
+- Username: `admin`
+- Password: `Admin123!`
 
 ## Features
 
-- 🚀 Multi-threading system supporting up to 1000 simultaneous threads
-- 🔄 Automatic proxy rotation and management
-- 🌐 Support for HTTP, SOCKS4, and SOCKS5 proxies
-- 📊 Real-time statistics dashboard
-- 🔒 SSL/HTTPS support
-- 📱 Responsive web interface
+- FastAPI backend with health checks
+- Static Next.js export served by Nginx
+- Docker Compose setup for backend and frontend
+- Configurable CORS for direct backend access
+- Demo login and registration flow
+- SQLite persistence for users and admin settings
+- Admin panel for users and proxy source settings
+- User-level proxy provider registration
+- Channel monitor prepared for Twitch, Kick, YouTube, and TikTok
+- Host CPU, memory, and network metrics
+- Authenticated proxy provider inventory, with source health and counts only
+- Explicitly disabled automation endpoint in the supported runtime
 
 ## Requirements
 
-- Python 3.9+
-- Modern web browser
-- Internet connection
-- (Optional) Custom proxy list
+- Docker and Docker Compose for the supported runtime
+- Node.js 22+ for frontend development
+- Python 3.12+ for backend development
 
-## Installation
+## Development
 
-### Standard Installation
+Install backend dependencies:
 
-1. Download the executable from the [releases page](https://github.com/H1B0B0/twitch-Viewerbot/releases)
-2. Launch the application
-3. Login or register an account
-4. Configure your settings
-5. Start the bot
+```shell
+pip install -r requirements.txt
+```
 
-### Development Installation
+Run the FastAPI backend:
 
-1. Clone the repository:
+```shell
+uvicorn backend.app.main:app --host 0.0.0.0 --port 8000
+```
 
-   ```shell
-   git clone https://github.com/H1B0B0/twitch-Viewerbot.git
-   ```
+Install frontend dependencies and run Next.js locally:
 
-2. Navigate to the project directory:
+```shell
+cd frontend
+npm install
+npm run dev
+```
 
-   ```shell
-   cd twitch-Viewerbot
-   ```
+Useful checks:
 
-3. Install the required Python packages:
+```shell
+cd frontend
+npm run lint
+npm run build
+```
 
-   ```shell
-   pip install -r requirements.txt
-   ```
+```shell
+python -m compileall backend
+```
 
-4. Build the static Frontend:
+## Configuration
 
-   **Windows**
+Important environment variables:
 
-   ```shell
-   ./build.ps1
-   ```
+- `ENVIRONMENT`: runtime environment label returned by `/health`
+- `CORS_ORIGINS`: comma-separated list of allowed browser origins
+- `SESSION_COOKIE_SECURE`: set to `true` when serving over HTTPS
+- `DATABASE_PATH`: SQLite database path. Docker stores it in the
+  `dashboard_data` volume by default.
+- `ADMIN_USERNAME`, `ADMIN_EMAIL`, `ADMIN_TWITCH_USERNAME`, `ADMIN_PASSWORD`:
+  initial admin account seed values. Change `ADMIN_PASSWORD` before production.
+- `PROXY_SOURCE_URLS`: optional legacy source inventory in the format
+  `name=https://example.com/proxies.txt`. Prefer managing providers in
+  `/admin`. Use private/internal/provider URLs that you are authorized to
+  access; the app intentionally does not seed public scraping lists.
+- `PROXY_SOURCE_TIMEOUT_SECONDS`: timeout used when checking each source
 
-   **Linux / macOS**
-
-   ```shell
-   ./build.sh
-   ```
-
-5. Launch the backend:
-   ```shell
-   python ./backend/main.py --dev
-   ```
-
-## Usage
-
-### For End Users
-
-1. Open your web browser and navigate to `https://velbots.shop`
-2. Enter the number of threads you want to run
-3. Enter the name of the Twitch channel you want to generate views for
-4. (Optional) Upload your custom proxy list
-5. Click the "Start bot" button to begin generating views
-
-### For Developers
-
-- The `--dev` flag enables development mode
-- Check the console for logs and debugging information
-- Frontend code is located in the `frontend` directory
-- Backend API endpoints are defined in `backend/main.py`
-
-## macOS Installation Guide
-
-1. Download the application from the [release page](https://github.com/H1B0B0/twitch-Viewerbot/releases)
-
-   ![macOS version](./images/macos_file.png)
-
-2. If macOS blocks the application, open **System Settings** and go to **Privacy & Security**
-
-   ![macOS block message](./images/macos_block.png)
-
-3. Under the **Security** tab, locate the message about the blocked application and click **Open Anyway**
-
-   ![Enable macOS application](images/enable_macos.png)
-
-4. Confirm that you want to open the application by clicking **Open Anyway** in the dialog
-
-   ![Execute the app](./images/use_macos.png)
-
-5. The application will now launch and is ready to use 🚀
-
-## Screenshots
-
-![Dashboard View](https://github.com/user-attachments/assets/c292df62-3bde-4240-93c3-a83f573af90e)
-![Statistics Panel](https://github.com/user-attachments/assets/ff64062e-7b30-4b14-9faf-0f798197222f)
-![Configuration Screen](https://github.com/user-attachments/assets/349d778e-310a-4899-9667-8e1da2893fa8)
+Proxy provider checks are exposed at `GET /api/proxy-sources` after login.
+Admins can manage providers at `/admin` with `none`, `bearer`, `basic`, or
+custom-header authentication. The endpoint reports source health, latency, and
+counts. It intentionally does not return raw proxy lists or provider secrets.
 
 ## License
 
-This project is licensed under the MIT License. See the [LICENSE](LICENSE) file for details.
-
+This project is licensed under the MIT License. See `LICENSE.txt` for details.

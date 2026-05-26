@@ -184,6 +184,7 @@ export function StatCard({
         {total && (
           <div className="z-10">
             <Progress
+              aria-label={`${title} progress`}
               value={percentage}
               classNames={{
                 base: "h-2",

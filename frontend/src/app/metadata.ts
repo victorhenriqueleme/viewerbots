@@ -1,8 +1,8 @@
 import { Metadata } from "next";
 
 export const metadata: Metadata = {
-  title: "Viewer Bot",
-  description: "Viewer bot for streaming platforms",
+  title: "ViewerBot",
+  description: "Safe monitoring dashboard for streaming channels and system status",
   icons: {
     icon: "/favicon.ico",
   },

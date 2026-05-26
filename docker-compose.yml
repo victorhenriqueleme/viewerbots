@@ -1,0 +1,56 @@
+name: viewerbot
+
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    environment:
+      ENVIRONMENT: development
+      CORS_ORIGINS: http://localhost:8080,http://127.0.0.1:8080,http://localhost:3000,http://127.0.0.1:3000
+      JWT_SECRET: ${JWT_SECRET:-change-me-in-development}
+      SESSION_COOKIE_SECURE: "false"
+      DATABASE_PATH: /app/data/dashboard.sqlite3
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@example.com}
+      ADMIN_TWITCH_USERNAME: ${ADMIN_TWITCH_USERNAME:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-Admin123!}
+      PROXY_SOURCE_URLS: ${PROXY_SOURCE_URLS:-}
+      PROXY_SOURCE_TIMEOUT_SECONDS: ${PROXY_SOURCE_TIMEOUT_SECONDS:-8}
+    ports:
+      - "8000:8000"
+    volumes:
+      - uploads:/app/uploads
+      - dashboard_data:/app/data
+    networks:
+      - default
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile.frontend
+    ports:
+      - "8080:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      default:
+        aliases:
+          - viewerbot-frontend
+          - viewerbot
+      vhs-tecnologia:
+        aliases:
+          - viewerbot-frontend
+          - viewerbot
+    restart: unless-stopped
+
+volumes:
+  uploads:
+  dashboard_data:
+
+networks:
+  vhs-tecnologia:
+    external: true
+    name: vhs-tecnologia_vhstecnologia

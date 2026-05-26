@@ -1,15 +1,14 @@
 "use client";
-import { useState, useEffect } from "react";
+
+import { useCallback, useEffect, useState } from "react";
 import {
-  Card,
-  CardHeader,
-  CardBody,
-  Input,
   Button,
-  Slider,
-  Checkbox,
-  ButtonGroup,
-  Tooltip,
+  Card,
+  CardBody,
+  CardHeader,
+  Input,
+  Select,
+  SelectItem,
 } from "@heroui/react";
 import { toast, ToastContainer } from "react-toastify";
 import "react-toastify/dist/ReactToastify.css";
@@ -17,9 +16,24 @@ import { StatCard } from "../components/StatCard";
 import { useGetProfile, logout } from "./functions/UserAPI";
 import { useViewerCount } from "../hooks/useViewerCount";
 import { ViewerStatCard } from "../components/ViewerStatCard";
-import { startBot, stopBot, getBotStats } from "./functions/BotAPI";
+import { getBotStats } from "./functions/BotAPI";
+import {
+  ProxyDiagnosticsResponse,
+  runProxyDiagnostics,
+} from "./functions/ProxySourcesAPI";
+import { ProxyProvider, ProxyProviderInput } from "./functions/AdminAPI";
+import {
+  createUserProxyProvider,
+  deleteUserProxyProvider,
+  getUserProxyProviders,
+} from "./functions/UserProxyProvidersAPI";
 import { SystemMetrics } from "../components/SystemMetrics";
 import { StatusBanner } from "../components/StatusBanner";
+import { LiveChannelPanel } from "../components/LiveChannelPanel";
+import {
+  platformLabels,
+  StreamingPlatform,
+} from "./functions/StreamingPlatforms";
 
 interface MetricData {
   label: string;
@@ -30,53 +44,54 @@ interface MetricData {
   maxValue: number;
 }
 
-export default function ViewerBotInterface() {
+interface DashboardStats {
+  request_count?: number;
+  status?: {
+    state: string;
+    message: string;
+    proxy_count: number;
+    proxy_loading_progress: number;
+    startup_progress: number;
+  };
+  system_metrics?: {
+    cpu?: number;
+    memory?: number;
+    network_up?: number;
+    network_down?: number;
+  };
+}
+
+const emptyMetricHistory: number[] = [];
+
+export default function ViewerDashboard() {
   const { data: profile } = useGetProfile();
-  const [config, setConfig] = useState({
-    threads: 0,
-    channelName: "",
-    gameName: "",
-    messagesPerMinute: 1,
-    enableChat: false,
-    proxyType: "all",
-    timeout: 10000,
-    stabilityMode: false,
+  const [platform, setPlatform] = useState<StreamingPlatform>("twitch");
+  const [channelName, setChannelName] = useState("");
+  const [userProviders, setUserProviders] = useState<ProxyProvider[]>([]);
+  const [newProvider, setNewProvider] = useState<ProxyProviderInput>({
+    name: "",
+    url: "",
+    auth_type: "none",
+    auth_header_name: "",
+    username: "",
+    secret: "",
+    enabled: true,
+    timeout_seconds: 8,
   });
-  const { viewerCount: currentViewers } = useViewerCount(
-    config?.channelName || profile?.user?.TwitchUsername
-  );
-
-  const [isLoading, setIsLoading] = useState(false);
-  const [proxyFile, setProxyFile] = useState<File | null>(null);
-  const [unactivated, setUnactivated] = useState(false);
   const [stats, setStats] = useState({
-    totalProxies: 0,
-    aliveProxies: 0,
-    activeThreads: 0,
-    request_count: 0,
-    viewers: currentViewers, // Utilisé maintenant la valeur en direct
-    targetViewers: 0,
+    requestCount: 0,
+    apiChecks: 0,
   });
-
-  const [channelNameModified, setChannelNameModified] = useState(false);
-
-  // Add new state for bot status
-  const [botStatus, setBotStatus] = useState({
-    state: "initialized",
-    message: "",
+  const [proxySources, setProxySources] =
+    useState<ProxyDiagnosticsResponse | null>(null);
+  const [isRunningDiagnostics, setIsRunningDiagnostics] = useState(false);
+  const [status, setStatus] = useState({
+    state: "disabled",
+    message: "Automation is disabled in the supported dashboard runtime.",
     proxy_count: 0,
     proxy_loading_progress: 0,
     startup_progress: 0,
   });
-
-  useEffect(() => {
-    if (botStatus.state.toLowerCase() === "stopping") {
-      setUnactivated(true);
-    } else {
-      setUnactivated(false);
-    }
-  }, [botStatus]);
-
   const [systemMetrics, setSystemMetrics] = useState<{
     cpu: MetricData;
     memory: MetricData;
@@ -86,659 +101,592 @@ export default function ViewerBotInterface() {
     cpu: {
       label: "CPU Usage",
       value: 0,
-      color: "#3b82f6",
+      color: "#2563eb",
       unit: "%",
-      history: [],
+      history: emptyMetricHistory,
       maxValue: 100,
     },
     memory: {
       label: "Memory Usage",
       value: 0,
-      color: "#10b981",
+      color: "#059669",
       unit: "%",
-      history: [],
+      history: emptyMetricHistory,
       maxValue: 100,
     },
     network_up: {
       label: "Upload",
       value: 0,
-      color: "#8b5cf6",
+      color: "#7c3aed",
       unit: "MB/s",
-      history: [],
-      maxValue: 10, // Ajustez selon vos besoins
+      history: emptyMetricHistory,
+      maxValue: 10,
     },
     network_down: {
       label: "Download",
       value: 0,
-      color: "#ef4444",
+      color: "#dc2626",
       unit: "MB/s",
-      history: [],
-      maxValue: 10, // Ajustez selon vos besoins
+      history: emptyMetricHistory,
+      maxValue: 10,
     },
   });
 
-  const fetchStats = async () => {
+  const monitoredChannel =
+    platform === "twitch"
+      ? channelName.trim() || profile?.user?.TwitchUsername || ""
+      : "";
+  const { viewerCount: currentViewers } = useViewerCount(monitoredChannel);
+
+  const updateStats = useCallback(async () => {
     try {
-      const stats = await getBotStats();
+      const dashboardStats = (await getBotStats()) as DashboardStats;
+      const metrics = dashboardStats.system_metrics || {};
 
-      // Ensure system_metrics exists with default values
-      const system_metrics = stats.system_metrics || {
-        cpu: 0,
-        memory: 0,
-        network_up: 0,
-        network_down: 0,
-      };
+      setStats((previous) => ({
+        requestCount: dashboardStats.request_count ?? previous.requestCount,
+        apiChecks: previous.apiChecks + 1,
+      }));
 
-      // Update system metrics with safe values - preserving previous values if new ones aren't available
-      setSystemMetrics((prevMetrics) => {
+      if (dashboardStats.status) {
+        setStatus(dashboardStats.status);
+      }
+
+      setSystemMetrics((previous) => {
         const updateMetric = (
           metric: MetricData,
-          newValue: number | undefined
-        ): MetricData => ({
-          ...metric,
-          value: typeof newValue === "number" ? newValue : metric.value,
-          history: [
-            ...metric.history.slice(-29),
-            typeof newValue === "number" ? newValue : metric.value,
-          ],
-        });
+          value: number | undefined
+        ): MetricData => {
+          const nextValue = typeof value === "number" ? value : metric.value;
+
+          return {
+            ...metric,
+            value: nextValue,
+            history: [...metric.history.slice(-29), nextValue],
+          };
+        };
 
         return {
-          cpu: updateMetric(prevMetrics.cpu, system_metrics.cpu),
-          memory: updateMetric(prevMetrics.memory, system_metrics.memory),
+          cpu: updateMetric(previous.cpu, metrics.cpu),
+          memory: updateMetric(previous.memory, metrics.memory),
           network_up: updateMetric(
-            prevMetrics.network_up,
-            Number(Number(system_metrics.network_up || 0).toFixed(2))
+            previous.network_up,
+            Number(Number(metrics.network_up || 0).toFixed(2))
           ),
           network_down: updateMetric(
-            prevMetrics.network_down,
-            Number(Number(system_metrics.network_down || 0).toFixed(2))
+            previous.network_down,
+            Number(Number(metrics.network_down || 0).toFixed(2))
           ),
         };
       });
-
-      // Update bot stats with defensive coding - keep previous values if new ones aren't available
-      setStats((prevStats) => ({
-        ...prevStats,
-        activeThreads:
-          stats.active_threads !== undefined
-            ? stats.active_threads
-            : prevStats.activeThreads,
-        totalProxies:
-          stats.total_proxies !== undefined
-            ? stats.total_proxies
-            : prevStats.totalProxies,
-        aliveProxies:
-          stats.alive_proxies !== undefined
-            ? stats.alive_proxies
-            : prevStats.aliveProxies,
-        request_count:
-          stats.request_count !== undefined
-            ? stats.request_count
-            : prevStats.request_count,
-      }));
-
-      // Update bot status
-      if (stats.status) {
-        setBotStatus((prevStatus) => ({
-          ...prevStatus,
-          ...stats.status,
-        }));
-
-        // Handle error states
-        if (stats.status.state === "error" && isLoading) {
-          setIsLoading(false);
-          toast.error(stats.status.message);
-        }
-      }
-
-      // Update isLoading based on bot state
-      if (stats.is_running === false && isLoading) {
-        setIsLoading(false);
-      }
     } catch (error) {
-      console.error("Failed to fetch stats:", error);
-      // Don't reset states on error - maintain previous values
+      console.error("Failed to fetch dashboard stats:", error);
+      setStatus({
+        state: "error",
+        message: "Unable to reach the dashboard API.",
+        proxy_count: 0,
+        proxy_loading_progress: 0,
+        startup_progress: 0,
+      });
     }
-  };
-
-  useEffect(() => {
-    // Fetch stats immediately and then every second
-    const intervalId = setInterval(() => {
-      fetchStats();
-    }, 1000);
-
-    // Initial fetch
-    fetchStats();
-
-    return () => {
-      clearInterval(intervalId);
-    };
-  }, [isLoading]);
-
-  useEffect(() => {
-    // If profile loads and channel name is empty, set it ONLY ONCE
-    if (
-      profile?.user?.TwitchUsername &&
-      !config.channelName &&
-      !channelNameModified
-    ) {
-      setConfig((prev) => ({
-        ...prev,
-        channelName: profile.user.TwitchUsername,
-      }));
-    }
-  }, [profile, channelNameModified, config.channelName]);
-
-  useEffect(() => {
-    const checkBotStatus = async () => {
-      try {
-        const stats = await getBotStats();
-        if (stats.active_threads > 0 || stats.is_running) {
-          setIsLoading(true);
-          setStats((prevStats) => ({
-            ...prevStats,
-            activeThreads: stats.active_threads,
-            totalProxies: stats.total_proxies,
-            aliveProxies: stats.alive_proxies,
-            request_count: stats.request_count,
-          }));
-
-          if (stats.config) {
-            const { threads, timeout, proxy_type } = stats.config;
-            const parsedTimeout = parseInt(timeout, 10);
-            setConfig((prevConfig) => ({
-              ...prevConfig,
-              threads: threads ?? prevConfig.threads,
-              timeout: Number.isNaN(parsedTimeout) ? 10000 : parsedTimeout,
-              proxyType: proxy_type ?? prevConfig.proxyType,
-              channelName: stats.channel_name || prevConfig.channelName,
-            }));
-          }
-        }
-      } catch (error) {
-        console.error("Failed to check bot status:", error);
-      }
-    };
-
-    checkBotStatus();
   }, []);
 
   useEffect(() => {
-    const checkBotStatusPeriodically = () => {
-      if (
-        botStatus.state.toLowerCase() !== "stopping" &&
-        botStatus.state.toLowerCase() !== "starting"
-      ) {
-        fetchStats();
+    updateStats();
+    const intervalId = setInterval(updateStats, 3000);
+
+    return () => clearInterval(intervalId);
+  }, [updateStats]);
+
+  useEffect(() => {
+    if (profile?.user?.TwitchUsername && !channelName) {
+      setChannelName(profile.user.TwitchUsername);
+    }
+  }, [profile, channelName]);
+
+  useEffect(() => {
+    if (!profile) {
+      return;
+    }
+
+    const updateProxySources = async () => {
+      try {
+        const [sourceResponse, providerResponse] = await Promise.all([
+          runProxyDiagnostics(),
+          getUserProxyProviders(),
+        ]);
+        setProxySources(sourceResponse);
+        setUserProviders(providerResponse.providers);
+      } catch (error) {
+        console.error("Failed to fetch proxy source inventory:", error);
       }
     };
 
-    const interval = setInterval(checkBotStatusPeriodically, 3000);
-    return () => clearInterval(interval);
-  }, [botStatus]);
+    updateProxySources();
+    const intervalId = setInterval(updateProxySources, 60_000);
 
-  const handleStart = async () => {
-    // Add protection to prevent starting during transitional states
-    if (
-      botStatus.state.toLowerCase() === "stopping" ||
-      botStatus.state.toLowerCase() === "starting"
-    ) {
-      return;
-    }
-
-    if (!config.channelName) {
-      toast.error("Channel name or url is required");
-      return;
-    } else if (config.threads === 0) {
-      toast.error("Threads count must be greater than 0");
-      return;
-    }
-    try {
-      setIsLoading(true);
-      await startBot({
-        channelName: config.channelName,
-        threads: config.threads,
-        proxyFile: proxyFile || undefined,
-        timeout: config.timeout,
-        proxyType: config.proxyType,
-        stabilityMode: config.stabilityMode, // Ensure stabilityMode is included
-      });
-      toast.success(
-        "Bot started successfully!🚀 It may take a while before the viewers appear on the stream."
-      );
-    } catch (err) {
-      toast.error(
-        `Failed to start bot: ${
-          err instanceof Error ? err.message : "Unknown error"
-        }`
-      );
-      setIsLoading(false); // Reset loading on error
-    }
-  };
-
-  const handleStop = async () => {
-    // Add protection to prevent stopping during transitional states
-    if (
-      botStatus.state.toLowerCase() === "stopping" ||
-      botStatus.state.toLowerCase() === "starting"
-    ) {
-      return;
-    }
-
-    try {
-      setIsLoading(false); // Set loading to false immediately
-      await stopBot();
-      toast.success("Bot stopped successfully!");
-      setStats((prevStats) => ({
-        ...prevStats,
-        activeThreads: 0,
-        request_count: 0,
-      }));
-    } catch (err) {
-      toast.error("Failed to stop bot");
-      setIsLoading(true); // Revert loading state if stop fails
-      console.error("Failed to stop bot:", err);
-    }
-  };
+    return () => clearInterval(intervalId);
+  }, [profile]);
 
   const handleLogout = async () => {
     try {
-      if (isLoading) {
-        await stopBot();
-        setIsLoading(false);
-      }
       await logout();
-      toast.success("Logged out successfully!");
+      toast.success("Logged out successfully.");
       window.location.href = "/login";
     } catch (error) {
-      toast.error("Failed to logout");
+      toast.error("Failed to logout.");
       console.error("Logout error:", error);
     }
   };
 
-  const handleChannelNameChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    setChannelNameModified(true);
-    setConfig((prev) => ({
-      ...prev,
-      channelName: e.target.value,
-    }));
+  const reloadUserProviders = async () => {
+    const [sourceResponse, providerResponse] = await Promise.all([
+      runProxyDiagnostics(),
+      getUserProxyProviders(),
+    ]);
+    setProxySources(sourceResponse);
+    setUserProviders(providerResponse.providers);
+  };
+
+  const handleCreateProvider = async (
+    event: React.FormEvent<HTMLFormElement>
+  ) => {
+    event.preventDefault();
+
+    try {
+      await createUserProxyProvider(newProvider);
+      await reloadUserProviders();
+      setNewProvider({
+        name: "",
+        url: "",
+        auth_type: "none",
+        auth_header_name: "",
+        username: "",
+        secret: "",
+        enabled: true,
+        timeout_seconds: 8,
+      });
+      toast.success("Proxy provider saved.");
+    } catch (error) {
+      toast.error("Failed to save proxy provider.");
+      console.error("Create proxy provider error:", error);
+    }
+  };
+
+  const handleDeleteProvider = async (providerId: number) => {
+    try {
+      await deleteUserProxyProvider(providerId);
+      await reloadUserProviders();
+      toast.success("Proxy provider deleted.");
+    } catch (error) {
+      toast.error("Failed to delete proxy provider.");
+      console.error("Delete proxy provider error:", error);
+    }
+  };
+
+  const handleRunDiagnostics = async () => {
+    setIsRunningDiagnostics(true);
+
+    try {
+      const diagnostics = await runProxyDiagnostics();
+      setProxySources(diagnostics);
+      toast.success(
+        `Diagnostics completed in ${diagnostics.duration_ms}ms.`
+      );
+    } catch (error) {
+      toast.error("Failed to run proxy diagnostics.");
+      console.error("Proxy diagnostics error:", error);
+    } finally {
+      setIsRunningDiagnostics(false);
+    }
   };
 
   return (
     <div className="min-h-screen p-4 md:p-6 lg:p-8">
-      <div className="max-w-7xl mx-auto space-y-6">
-        {/* Header Section */}
-        <Card className="relative text-center p-8 rounded-2xl border-none bg-background/90 backdrop-blur-xl shadow-xl hover:shadow-2xl transition-all duration-300">
-          <Button
-            as="a"
-            href="https://www.patreon.com/c/HIBO"
-            target="_blank"
-            rel="noopener noreferrer"
-            variant="bordered"
-            className="absolute left-4 top-4 bg-gradient-to-r from-purple-600 to-pink-600 text-white border-none"
-            startContent={<span className="text-lg">❤️</span>}
-          >
-            Support Me
-          </Button>
-          {profile && (
-            <Button
-              variant="bordered"
-              onPress={handleLogout}
-              className="absolute right-4 top-4"
-              color="danger"
-            >
-              Logout
-            </Button>
-          )}
-          <h1 className="text-5xl font-black mb-3 bg-gradient-to-r from-purple-600 to-pink-600 bg-clip-text text-transparent">
-            Twitch Viewer Bot{" "}
-            <span className="text-sm text-gray-500">BETA</span>
-          </h1>
-          <p className="text-xl font-medium">
-            {profile
-              ? `Welcome back, ${profile.user.username}`
-              : "Monitor and control your viewer bot"}
-          </p>
+      <div className="mx-auto max-w-7xl space-y-6">
+        <Card className="border-none bg-background/90 p-6 shadow-xl backdrop-blur-xl">
+          <CardBody className="gap-5">
+            <div className="flex flex-col gap-4 md:flex-row md:items-start md:justify-between">
+              <div className="space-y-2">
+                <h1 className="text-4xl font-black text-default-900">
+                  ViewerBot
+                </h1>
+                <p className="max-w-3xl text-base text-default-600">
+                  Monitor streaming channels, API health, authorized proxy
+                  providers, and host resource usage.
+                </p>
+              </div>
+              {profile && (
+                <div className="flex gap-2">
+                  {profile.user.role === "admin" && (
+                    <Button as="a" href="/admin" variant="bordered">
+                      Admin
+                    </Button>
+                  )}
+                  <Button
+                    variant="bordered"
+                    color="danger"
+                    onPress={handleLogout}
+                  >
+                    Logout
+                  </Button>
+                </div>
+              )}
+            </div>
+            {profile && (
+              <p className="text-sm text-default-500">
+                Signed in as {profile.user.username}
+              </p>
+            )}
+          </CardBody>
         </Card>
 
-        {/* Monitoring Section */}
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <Card className="h-full border-none bg-background/90 backdrop-blur-xl shadow-xl hover:shadow-2xl transition-all duration-300">
-            <CardHeader className="pb-2">
-              <h2 className="text-2xl font-semibold bg-gradient-to-r from-purple-600 to-pink-600 bg-clip-text text-transparent">
-                Live Monitoring
-              </h2>
-            </CardHeader>
-            <CardBody>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-6 h-full">
-                <div className="w-full transform hover:scale-[1.02] transition-all duration-300">
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_420px]">
+          <div className="space-y-6">
+            <Card className="border-none bg-background/90 shadow-xl backdrop-blur-xl">
+              <CardHeader className="pb-2">
+                <h2 className="text-2xl font-semibold text-default-900">
+                  Channel Monitor
+                </h2>
+              </CardHeader>
+              <CardBody className="space-y-5">
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-[220px_1fr]">
+                  <Select
+                    label="Platform"
+                    selectedKeys={[platform]}
+                    onSelectionChange={(keys) => {
+                      const [selectedPlatform] = Array.from(keys);
+                      if (
+                        selectedPlatform === "twitch" ||
+                        selectedPlatform === "kick" ||
+                        selectedPlatform === "youtube" ||
+                        selectedPlatform === "tiktok"
+                      ) {
+                        setPlatform(selectedPlatform);
+                      }
+                    }}
+                  >
+                    <SelectItem key="twitch">Twitch</SelectItem>
+                    <SelectItem key="kick">Kick</SelectItem>
+                    <SelectItem key="youtube">YouTube</SelectItem>
+                    <SelectItem key="tiktok">TikTok</SelectItem>
+                  </Select>
+                  <Input
+                    label="Channel Name"
+                    value={channelName}
+                    placeholder={`Enter a ${platformLabels[platform]} channel or live URL`}
+                    onChange={(event) => setChannelName(event.target.value)}
+                  />
+                </div>
+                {platform !== "twitch" && (
+                  <p className="text-sm text-default-500">
+                    Live viewer count integration for {platform} is prepared in
+                    the UI but not connected yet.
+                  </p>
+                )}
+                <div className="grid grid-cols-1 gap-6 md:grid-cols-3">
                   <ViewerStatCard value={currentViewers} />
-                </div>
-                <div className="w-full transform hover:scale-[1.02] transition-all duration-300">
                   <StatCard
-                    title="Active Threads"
-                    value={stats.activeThreads}
-                    total={config.threads}
+                    title="API Checks"
+                    value={stats.apiChecks}
+                    useAnimation={false}
+                  />
+                  <StatCard
+                    title="Requests"
+                    value={stats.requestCount}
+                    useAnimation={false}
                   />
                 </div>
-                <div className="w-full transform hover:scale-[1.02] transition-all duration-300">
+              </CardBody>
+            </Card>
+
+            <LiveChannelPanel
+              platform={platform}
+              channelInput={
+                channelName.trim() || profile?.user?.TwitchUsername || ""
+              }
+            />
+
+            <StatusBanner status={status} />
+
+            <Card className="border-none bg-background/90 shadow-xl backdrop-blur-xl">
+              <CardHeader className="pb-2">
+                <h2 className="text-2xl font-semibold text-default-900">
+                  Runtime Policy
+                </h2>
+              </CardHeader>
+              <CardBody className="space-y-3 text-sm text-default-600">
+                <p>
+                  The maintained Docker runtime exposes monitoring, health, and
+                  demo account endpoints only.
+                </p>
+                <p>
+                  Automation that manipulates third-party platform metrics is
+                  intentionally not wired into this API.
+                </p>
+              </CardBody>
+            </Card>
+
+            <Card className="border-none bg-background/90 shadow-xl backdrop-blur-xl">
+              <CardHeader className="flex items-center justify-between gap-3 pb-2">
+                <div>
+                  <h2 className="text-2xl font-semibold text-default-900">
+                    Proxy Providers
+                  </h2>
+                  <p className="text-sm text-default-500">
+                    Authorized providers only. No public proxy scraping.
+                  </p>
+                </div>
+                <Button
+                  variant="bordered"
+                  onPress={handleRunDiagnostics}
+                  isLoading={isRunningDiagnostics}
+                >
+                  Run Diagnostics
+                </Button>
+              </CardHeader>
+              <CardBody className="space-y-4">
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
                   <StatCard
-                    title="Proxies"
-                    value={botStatus.proxy_count || stats.totalProxies}
-                    total={botStatus.proxy_count || stats.totalProxies}
+                    title="Sources"
+                    value={proxySources?.configured_sources ?? 0}
+                    useAnimation={false}
+                  />
+                  <StatCard
+                    title="Healthy"
+                    value={proxySources?.healthy_sources ?? 0}
+                    total={proxySources?.configured_sources || undefined}
+                    useAnimation={false}
+                  />
+                  <StatCard
+                    title="Unique Entries"
+                    value={proxySources?.total_unique_entries ?? 0}
+                    useAnimation={false}
                   />
                 </div>
-                <div className="w-full transform hover:scale-[1.02] transition-all duration-300">
-                  <StatCard title="Requests" value={stats.request_count} />
+
+                {proxySources && (
+                  <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+                    <StatCard
+                      title="Healthy Checks"
+                      value={proxySources.healthy_sources}
+                      total={proxySources.configured_sources || undefined}
+                      useAnimation={false}
+                    />
+                    <StatCard
+                      title="Failed Checks"
+                      value={proxySources.unhealthy_sources}
+                      total={proxySources.configured_sources || undefined}
+                      useAnimation={false}
+                    />
+                    <StatCard
+                      title="Latency"
+                      value={proxySources.duration_ms}
+                      useAnimation={false}
+                    />
+                  </div>
+                )}
+
+                {proxySources?.tested_at && (
+                  <p className="text-xs text-default-500">
+                    Last diagnostic run at{" "}
+                    {new Date(proxySources.tested_at).toLocaleString()}.
+                  </p>
+                )}
+
+                {!proxySources?.sources.length ? (
+                  <p className="text-sm text-default-500">
+                    No enabled proxy providers configured for your account.
+                  </p>
+                ) : (
+                  <div className="divide-y divide-default-200 overflow-hidden rounded-lg border border-default-200">
+                    {proxySources.sources.map((source) => (
+                      <div
+                        key={`${source.name}-${source.url}`}
+                        className="grid gap-2 p-4 text-sm md:grid-cols-[1fr_auto]"
+                      >
+                        <div className="min-w-0">
+                          <p className="font-medium text-default-900">
+                            {source.name}
+                          </p>
+                          <p className="truncate text-default-500">
+                            {source.url}
+                          </p>
+                          {source.error && (
+                            <p className="mt-1 text-danger">
+                              {source.error}
+                            </p>
+                          )}
+                        </div>
+                        <div className="text-left md:text-right">
+                          <p
+                            className={
+                              source.status === "healthy"
+                                ? "font-medium text-success"
+                                : "font-medium text-warning"
+                            }
+                          >
+                            {source.status}
+                          </p>
+                          <p className="text-default-500">
+                            {source.unique_entries.toLocaleString()} unique
+                            entries
+                            {source.latency_ms !== null
+                              ? ` / ${source.latency_ms}ms`
+                              : ""}
+                          </p>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <div className="rounded-lg border border-default-200 p-4">
+                  <h3 className="mb-3 text-lg font-semibold">
+                    My Providers
+                  </h3>
+                  {userProviders.length === 0 ? (
+                    <p className="text-sm text-default-500">
+                      You have not saved any personal providers yet.
+                    </p>
+                  ) : (
+                    <div className="space-y-2">
+                      {userProviders.map((provider) => (
+                        <div
+                          key={provider.id}
+                          className="flex flex-col gap-2 rounded-md border border-default-200 p-3 text-sm md:flex-row md:items-center md:justify-between"
+                        >
+                          <div className="min-w-0">
+                            <p className="font-medium">{provider.name}</p>
+                            <p className="truncate text-default-500">
+                              {provider.url}
+                            </p>
+                          </div>
+                          <Button
+                            size="sm"
+                            color="danger"
+                            variant="bordered"
+                            onPress={() => handleDeleteProvider(provider.id)}
+                          >
+                            Delete
+                          </Button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
-              </div>
-            </CardBody>
-          </Card>
+                <form
+                  className="grid grid-cols-1 gap-4 md:grid-cols-2"
+                  onSubmit={handleCreateProvider}
+                >
+                  <Input
+                    label="Provider name"
+                    value={newProvider.name}
+                    onChange={(event) =>
+                      setNewProvider({
+                        ...newProvider,
+                        name: event.target.value,
+                      })
+                    }
+                    required
+                  />
+                  <Input
+                    label="Provider URL"
+                    value={newProvider.url}
+                    onChange={(event) =>
+                      setNewProvider({
+                        ...newProvider,
+                        url: event.target.value,
+                      })
+                    }
+                    required
+                  />
+                  <Select
+                    label="Auth type"
+                    selectedKeys={[newProvider.auth_type]}
+                    onSelectionChange={(keys) => {
+                      const [authType] = Array.from(keys);
+                      setNewProvider({
+                        ...newProvider,
+                        auth_type:
+                          authType === "bearer" ||
+                          authType === "basic" ||
+                          authType === "header"
+                            ? authType
+                            : "none",
+                      });
+                    }}
+                  >
+                    <SelectItem key="none">None</SelectItem>
+                    <SelectItem key="bearer">Bearer token</SelectItem>
+                    <SelectItem key="basic">Basic auth</SelectItem>
+                    <SelectItem key="header">Custom header</SelectItem>
+                  </Select>
+                  <Input
+                    type="number"
+                    label="Timeout seconds"
+                    min={1}
+                    max={60}
+                    value={String(newProvider.timeout_seconds)}
+                    onChange={(event) =>
+                      setNewProvider({
+                        ...newProvider,
+                        timeout_seconds: Number(event.target.value),
+                      })
+                    }
+                  />
+                  {newProvider.auth_type === "header" && (
+                    <Input
+                      label="Header name"
+                      value={newProvider.auth_header_name}
+                      onChange={(event) =>
+                        setNewProvider({
+                          ...newProvider,
+                          auth_header_name: event.target.value,
+                        })
+                      }
+                    />
+                  )}
+                  {newProvider.auth_type === "basic" && (
+                    <Input
+                      label="Username"
+                      value={newProvider.username}
+                      onChange={(event) =>
+                        setNewProvider({
+                          ...newProvider,
+                          username: event.target.value,
+                        })
+                      }
+                    />
+                  )}
+                  {newProvider.auth_type !== "none" && (
+                    <Input
+                      type="password"
+                      label={
+                        newProvider.auth_type === "basic"
+                          ? "Password"
+                          : "Secret"
+                      }
+                      value={newProvider.secret || ""}
+                      onChange={(event) =>
+                        setNewProvider({
+                          ...newProvider,
+                          secret: event.target.value,
+                        })
+                      }
+                    />
+                  )}
+                  <div className="md:col-span-2">
+                    <Button type="submit" color="primary" fullWidth>
+                      Save Provider
+                    </Button>
+                  </div>
+                </form>
+              </CardBody>
+            </Card>
+          </div>
 
           <SystemMetrics metrics={systemMetrics} />
         </div>
-
-        {/* Control Panel */}
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <Card className="border-none bg-background/90 backdrop-blur-xl shadow-xl hover:shadow-2xl transition-all duration-300">
-            <CardHeader className="pb-2">
-              <h2 className="text-2xl font-semibold bg-gradient-to-r from-purple-600 to-pink-600 bg-clip-text text-transparent">
-                Basic Configuration
-              </h2>
-            </CardHeader>
-            <CardBody className="space-y-6">
-              <Input
-                label="Channel Name or URL"
-                value={config.channelName}
-                placeholder={
-                  profile?.user?.TwitchUsername || "Enter channel name or URL"
-                }
-                onChange={handleChannelNameChange}
-              />
-              <div className="flex items-center space-x-2">
-                <Input
-                  type="number"
-                  label="Number of Threads"
-                  value={config.threads === 0 ? "" : config.threads.toString()}
-                  min={0}
-                  max={1000}
-                  onChange={(e) =>
-                    setConfig({
-                      ...config,
-                      threads:
-                        e.target.value === ""
-                          ? 0
-                          : Math.min(1000, parseInt(e.target.value) || 0),
-                    })
-                  }
-                />
-                <Tooltip
-                  content={
-                    <div className="max-w-xs p-2">
-                      <p>
-                        Threads determine how many simultaneous connections the
-                        bot will make.
-                      </p>
-                      <p className="mt-1">
-                        More threads = more viewers, but requires more resources
-                        and stable proxies.
-                      </p>
-                      <p className="mt-1">
-                        Recommended: Start with 100-200 threads.
-                      </p>
-                    </div>
-                  }
-                >
-                  <div className="flex items-center justify-center w-6 h-6 rounded-full bg-default-100 text-default-500 cursor-help">
-                    ?
-                  </div>
-                </Tooltip>
-              </div>
-              <div>
-                <Slider
-                  value={[config.timeout]}
-                  defaultValue={[10000]}
-                  maxValue={20000}
-                  onChange={(value) =>
-                    setConfig({
-                      ...config,
-                      timeout: Number(Array.isArray(value) ? value[0] : value),
-                    })
-                  }
-                  getValue={(timeout) => `${timeout}ms`}
-                  label="Request Timeout"
-                  step={100}
-                />
-              </div>
-              <div className="space-y-2">
-                <div className="flex items-center gap-2">
-                  <label className="text-sm font-medium block">
-                    Proxy List (Optional)
-                  </label>
-                  <Tooltip
-                    content={
-                      <div className="max-w-xs p-2">
-                        <p className="font-medium mb-1">
-                          Supported proxy formats:
-                        </p>
-                        <ul className="list-disc pl-4 space-y-1">
-                          <li>IP:PORT</li>
-                          <li>http://IP:PORT</li>
-                          <li>socks4://IP:PORT</li>
-                          <li>socks5://IP:PORT</li>
-                          <li>USERNAME:PASSWORD@IP:PORT</li>
-                        </ul>
-                        <p className="mt-2 text-xs">
-                          One proxy per line in your text file
-                        </p>
-                      </div>
-                    }
-                  >
-                    <div className="flex items-center justify-center w-5 h-5 rounded-full bg-default-100 text-default-500 cursor-help text-xs">
-                      ?
-                    </div>
-                  </Tooltip>
-                </div>
-                <div className="relative">
-                  <Button
-                    as="label"
-                    className="w-full h-[40px] flex items-center justify-center gap-2 bg-gradient-to-r from-purple-600 to-pink-600 hover:from-purple-700 hover:to-pink-700 text-white rounded-lg cursor-pointer transition-all duration-300 group"
-                  >
-                    <svg
-                      className="w-5 h-5"
-                      fill="none"
-                      stroke="currentColor"
-                      viewBox="0 0 24 24"
-                    >
-                      <path
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        strokeWidth={2}
-                        d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"
-                      />
-                    </svg>
-                    <span className="text-sm">
-                      {proxyFile
-                        ? proxyFile.name
-                        : "Choose proxy file (Optional)"}
-                    </span>
-                    <Input
-                      type="file"
-                      accept=".txt"
-                      onChange={(e) =>
-                        setProxyFile(e.target.files?.[0] || null)
-                      }
-                      className="hidden"
-                    />
-                  </Button>
-                </div>
-                <p className="text-xs text-gray-500">
-                  If no proxy file is uploaded, the bot will automatically fetch
-                  fresh proxies from our servers. You can also upload your own
-                  .txt file with proxies (one per line) for better performance
-                  and control.
-                </p>
-              </div>
-            </CardBody>
-          </Card>
-
-          <Card className="border-none bg-background/90 backdrop-blur-xl shadow-xl hover:shadow-2xl transition-all duration-300">
-            <CardHeader className="pb-2">
-              <h2 className="text-2xl font-semibold bg-gradient-to-r from-purple-600 to-pink-600 bg-clip-text text-transparent">
-                Advanced Settings
-              </h2>
-            </CardHeader>
-            <CardBody className="space-y-6">
-              <div className="relative">
-                <Input
-                  label="Game Name"
-                  value={config.gameName}
-                  onChange={(e) =>
-                    setConfig({ ...config, gameName: e.target.value })
-                  }
-                  isDisabled={true}
-                />
-                <span className="absolute right-0 top-0 bg-gradient-to-r from-purple-600 to-pink-600 text-white text-xs px-2 py-1 rounded">
-                  Coming Soon Premium Feature
-                </span>
-              </div>
-              <div className="relative">
-                <Slider
-                  value={[1]}
-                  defaultValue={[1]}
-                  maxValue={60}
-                  isDisabled={true}
-                  label="Messages Per Minute"
-                  getValue={(value) => `${value} messages`}
-                  step={1}
-                />
-                <span className="absolute right-0 top-0 bg-gradient-to-r from-purple-600 to-pink-600 text-white text-xs px-2 py-1 rounded">
-                  Coming Soon Premium Feature
-                </span>
-              </div>
-
-              <div className="relative">
-                <Checkbox checked={false} isDisabled={true}>
-                  <span className="text-gray-400">Enable Chat Messages</span>
-                </Checkbox>
-                <span className="absolute right-0 top-0 bg-gradient-to-r from-purple-600 to-pink-600 text-white text-xs px-2 py-1 rounded">
-                  Coming Soon Premium Feature
-                </span>
-              </div>
-
-              <div className="relative">
-                <div className="flex items-center gap-2 mb-2">
-                  <label className="text-sm font-medium">Stability Mode</label>
-                  <Tooltip
-                    content={
-                      <div className="max-w-xs p-2">
-                        <p>
-                          Stability mode helps maintain a consistent viewer
-                          count over time. Instead of experiencing large
-                          fluctuations, such as dropping from 125 viewers to 25
-                          viewers, stability mode aims to keep the viewer count
-                          within a more stable range. This is particularly
-                          useful for long streaming sessions, ensuring that the
-                          viewer count remains steady. For example, if you have
-                          an average of 40 viewers, stability mode might keep
-                          the count between 30 and 50 viewers.
-                        </p>
-                      </div>
-                    }
-                    placement="right"
-                  >
-                    <div className="flex items-center justify-center w-5 h-5 rounded-full bg-default-100 text-default-500 cursor-help text-xs">
-                      ?
-                    </div>
-                  </Tooltip>
-                </div>
-                <ButtonGroup>
-                  <Button
-                    variant={config.stabilityMode ? "solid" : "bordered"}
-                    onPress={() =>
-                      setConfig((prev) => ({
-                        ...prev,
-                        stabilityMode: true,
-                      }))
-                    }
-                    disabled={unactivated}
-                  >
-                    On
-                  </Button>
-                  <Button
-                    variant={!config.stabilityMode ? "solid" : "bordered"}
-                    onPress={() =>
-                      setConfig((prev) => ({
-                        ...prev,
-                        stabilityMode: false,
-                      }))
-                    }
-                    disabled={unactivated}
-                  >
-                    Off
-                  </Button>
-                </ButtonGroup>
-              </div>
-
-              <div>
-                <label className="text-sm font-medium mb-2 block">
-                  Proxy Type
-                </label>
-                <ButtonGroup>
-                  {["http", "socks4", "socks5", "all"].map((type) => (
-                    <Button
-                      key={type}
-                      variant={config.proxyType === type ? "solid" : "bordered"}
-                      onPress={() => setConfig({ ...config, proxyType: type })}
-                      disabled={unactivated}
-                    >
-                      {type}
-                    </Button>
-                  ))}
-                </ButtonGroup>
-              </div>
-            </CardBody>
-          </Card>
-        </div>
-
-        {/* Status Banner with new styling */}
-        <div className="transform hover:scale-[1.02] transition-transform duration-300">
-          <StatusBanner status={botStatus} />
-        </div>
-
-        <Button
-          variant="solid"
-          color={isLoading ? "danger" : "primary"}
-          size="lg"
-          fullWidth
-          onPress={isLoading ? handleStop : handleStart}
-          isDisabled={
-            botStatus.state.toLowerCase() === "stopping" ||
-            botStatus.state.toLowerCase() === "starting" ||
-            unactivated
-          }
-          className={`relative group overflow-hidden ${
-            botStatus.state.toLowerCase() === "stopping" ||
-            botStatus.state.toLowerCase() === "starting"
-              ? "opacity-50 cursor-not-allowed pointer-events-none"
-              : ""
-          }`}
-        >
-          <span className="relative z-10">
-            {botStatus.state.toLowerCase() === "stopping"
-              ? "Stopping"
-              : botStatus.state.toLowerCase() === "starting"
-              ? "Starting"
-              : isLoading
-              ? "Stop Bot"
-              : "Start Bot"}
-            {(botStatus.state.toLowerCase() === "stopping" ||
-              botStatus.state.toLowerCase() === "starting") &&
-              " (Please wait...)"}
-          </span>
-          <div className="absolute inset-0 bg-gradient-to-r from-purple-600/20 to-pink-600/20 group-hover:opacity-100 opacity-0 transition-opacity duration-300" />
-        </Button>
       </div>
       <ToastContainer
         position="bottom-right"

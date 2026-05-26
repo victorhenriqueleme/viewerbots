@@ -17,6 +17,7 @@ export default function ThemeSwitcher() {
   return (
     <Button
       isIconOnly
+      aria-label="Toggle color theme"
       className="fixed bottom-4 right-4 z-50"
       onPress={() => {
         setTheme(theme === "dark" ? "light" : "dark");

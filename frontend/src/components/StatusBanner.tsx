@@ -24,6 +24,8 @@ export const StatusBanner = ({ status }: StatusBannerProps) => {
         return "text-red-600";
       case "stopping":
         return "text-orange-600";
+      case "disabled":
+        return "text-default-600";
       default:
         return "";
     }
@@ -66,6 +68,12 @@ export const StatusBanner = ({ status }: StatusBannerProps) => {
             <span className="relative inline-flex rounded-full h-3 w-3 bg-orange-500"></span>
           </span>
         );
+      case "disabled":
+        return (
+          <span className="relative flex h-3 w-3 mr-2">
+            <span className="relative inline-flex rounded-full h-3 w-3 bg-default-400"></span>
+          </span>
+        );
       default:
         return null;
     }
@@ -100,12 +108,13 @@ export const StatusBanner = ({ status }: StatusBannerProps) => {
               {status.proxy_loading_progress > 0 && (
                 <div className="animate-fade-in">
                   <div className="flex justify-between text-sm mb-1.5">
-                    <span className="font-medium">Loading Proxies</span>
+                    <span className="font-medium">Loading Resources</span>
                     <span className="font-medium">
                       {status.proxy_loading_progress}%
                     </span>
                   </div>
                   <Progress
+                    aria-label="Resource loading progress"
                     value={status.proxy_loading_progress}
                     color="primary"
                     className="h-2"
@@ -115,12 +124,13 @@ export const StatusBanner = ({ status }: StatusBannerProps) => {
               {status.startup_progress > 0 && (
                 <div className="animate-fade-in">
                   <div className="flex justify-between text-sm mb-1.5">
-                    <span className="font-medium">Starting Bot</span>
+                    <span className="font-medium">Starting Runtime</span>
                     <span className="font-medium">
                       {status.startup_progress}%
                     </span>
                   </div>
                   <Progress
+                    aria-label="Runtime startup progress"
                     value={status.startup_progress}
                     color="success"
                     className="h-2"
