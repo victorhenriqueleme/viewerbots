@@ -23,7 +23,11 @@ services:
       - uploads:/app/uploads
       - dashboard_data:/app/data
     networks:
-      - default
+      default:
+      public:
+        aliases:
+          - viewerbot-backend
+          - backend
     restart: unless-stopped
 
   frontend:
@@ -40,8 +44,17 @@ services:
         aliases:
           - viewerbot-frontend
           - viewerbot
+      public:
+        aliases:
+          - viewerbot-frontend
+          - viewerbot
     restart: unless-stopped
 
 volumes:
   uploads:
   dashboard_data:
+
+networks:
+  public:
+    external: true
+    name: vps-public
